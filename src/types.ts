@@ -45,6 +45,7 @@ export type LicenseErrorCode =
   | "rate_limited"
   | "replay_detected"
   | "app_disabled"
+  | "kill_switch"
   | "bad_request"
   | "system_error"
   | "signature_mismatch"

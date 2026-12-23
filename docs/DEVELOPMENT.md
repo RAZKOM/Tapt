@@ -44,7 +44,7 @@ Tapt is a Windows desktop overlay that shows keyboard input in real time. It's b
 ## Prerequisites
 
 - **Node.js** 18+
-- **Rust** 1.77+ (`rustup default stable`)
+- **Rust** 1.88+ (`rustup default stable`)
 - **Tauri prerequisites**: see <https://v2.tauri.app/start/prerequisites/> (Windows: WebView2, MSVC build tools)
 
 ## Build and run
@@ -72,7 +72,7 @@ cd src-tauri && cargo clippy --all-targets && cargo test
 npm run tauri build
 ```
 
-A release build **requires** `AUTHFORGE_APP_ID`, `AUTHFORGE_APP_SECRET`, `AUTHFORGE_PUBLIC_KEY` and `STRIPE_LIFETIME_URL` in `src-tauri/.env` or the environment; `build.rs` fails loudly if any is missing. They're compiled in wrapped in `cryptify::encrypt_string!`, so they don't appear as plain text in the binary. CI checks that after every release build.
+A release build **requires** `AUTHFORGE_APP_ID`, `AUTHFORGE_PUBLIC_KEY` and `STRIPE_LIFETIME_URL` in `src-tauri/.env` or the environment; `build.rs` fails loudly if any is missing. They're compiled in wrapped in `cryptify::encrypt_string!`, so they don't appear as plain text in the binary. CI checks that after every release build.
 
 The release profile strips symbols and uses full LTO, `codegen-units = 1` and `panic = "abort"`.
 
@@ -97,7 +97,9 @@ That release is what [razkom.com/tapt](https://razkom.com/tapt/) links to (`rele
 - **Activate** calls `activate_offline(key, path)` once. AuthForge returns a signed, lifetime `.authforge` file bound to this PC's HWID, which the SDK verifies and writes to `%APPDATA%\com.razkom.tapt\license.authforge`. The key is kept in the settings store, so a deleted file or a reinstall re-activates silently. The same PC re-activating is free and gets the identical file back.
 - **Every launch** verifies that file locally with `login_from_file`, with no network and no heartbeat. If the file is missing or invalid and a key is saved, Tapt calls `activate_offline` once with the saved key.
 - **Only perpetual licenses** can be activated. A key with an expiry gets `offline_activation_requires_perpetual`.
-- **HWID** is `SHA-256("tapt|" + MachineGuid)` from `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, passed through `AuthForgeConfig::hwid_override`. Every new HWID uses one of the license's machine slots for good, so **don't change this scheme**. If the registry can't be read, Tapt falls back to `SHA-256(hostname | username | os)` and logs it.
+- **No app secret**: builds contain only the app ID and public key. In the AuthForge dashboard, **App secret requirement** (the app's Settings, General) must stay off; turning it on refuses every new activation with `app_secret_required`.
+- **Kill switch**: while it's on in the AuthForge dashboard, new activations are refused and the License tab shows the message typed there. PCs that are already activated keep working, because their license file is only checked locally.
+- **HWID** is `SHA-256("tapt|" + MachineGuid)` from `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, passed through `AuthForgeConfig::hwid_override`. Every new HWID uses one of the license's machine slots for good, so **don't change this scheme**. If the registry still can't be read after a few tries, Tapt falls back to `SHA-256(hostname | username | os)` and logs it.
 - **Remove license from this PC** deletes the file and the saved key. It doesn't free a machine slot; re-activating the same PC later is free.
 - **Support** is by email at hello@razkom.com (`SUPPORT_EMAIL` in `auth.rs` and `branding.ts`). Error messages that need help name it, and the License tab turns it into a link. There's no customer portal: portal HWID resets free seats but never machine slots, and an issued file keeps working anyway. To move a buyer to new hardware, release their old machine or raise the license's HWID slots in the AuthForge dashboard.
 

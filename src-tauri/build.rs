@@ -18,14 +18,12 @@ use std::path::PathBuf;
 
 const REQUIRED_RELEASE_VARS: &[&str] = &[
     "AUTHFORGE_APP_ID",
-    "AUTHFORGE_APP_SECRET",
     "AUTHFORGE_PUBLIC_KEY",
     "STRIPE_LIFETIME_URL",
 ];
 
 const ALL_VARS: &[&str] = &[
     "AUTHFORGE_APP_ID",
-    "AUTHFORGE_APP_SECRET",
     "AUTHFORGE_PUBLIC_KEY",
     "STRIPE_LIFETIME_URL",
 ];
@@ -106,7 +104,6 @@ fn write_secrets_module() {
     let dest = Path::new(&out_dir).join("secrets.rs");
 
     let app_id = env::var("AUTHFORGE_APP_ID").unwrap_or_default();
-    let app_secret = env::var("AUTHFORGE_APP_SECRET").unwrap_or_default();
     let public_key = env::var("AUTHFORGE_PUBLIC_KEY").unwrap_or_default();
     let stripe_lifetime = env::var("STRIPE_LIFETIME_URL").unwrap_or_default();
 
@@ -123,11 +120,6 @@ pub(crate) fn authforge_app_id() -> String {{
 }}
 
 #[inline(always)]
-pub(crate) fn authforge_app_secret() -> String {{
-    cryptify::encrypt_string!({app_secret}).to_string()
-}}
-
-#[inline(always)]
 pub(crate) fn authforge_public_key() -> String {{
     cryptify::encrypt_string!({public_key}).to_string()
 }}
@@ -138,7 +130,6 @@ pub(crate) fn stripe_lifetime_url() -> String {{
 }}
 "#,
         app_id = quote_literal(&app_id),
-        app_secret = quote_literal(&app_secret),
         public_key = quote_literal(&public_key),
         stripe_lifetime = quote_literal(&stripe_lifetime),
     );

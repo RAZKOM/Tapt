@@ -65,7 +65,6 @@ jobs:
 
     env:
       AUTHFORGE_APP_ID: ${{ secrets.AUTHFORGE_APP_ID }}
-      AUTHFORGE_APP_SECRET: ${{ secrets.AUTHFORGE_APP_SECRET }}
       AUTHFORGE_PUBLIC_KEY: ${{ secrets.AUTHFORGE_PUBLIC_KEY }}
       STRIPE_LIFETIME_URL: ${{ secrets.STRIPE_LIFETIME_URL }}
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -118,7 +117,6 @@ jobs:
           mkdir -p src-tauri
           cat <<EOF > src-tauri/.env
           AUTHFORGE_APP_ID=${AUTHFORGE_APP_ID}
-          AUTHFORGE_APP_SECRET=${AUTHFORGE_APP_SECRET}
           AUTHFORGE_PUBLIC_KEY=${AUTHFORGE_PUBLIC_KEY}
           STRIPE_LIFETIME_URL=${STRIPE_LIFETIME_URL}
           EOF
@@ -138,7 +136,7 @@ jobs:
             echo "::error::tapt.exe not found after the build"
             exit 1
           fi
-          for name in AUTHFORGE_APP_ID AUTHFORGE_APP_SECRET; do
+          for name in AUTHFORGE_APP_ID; do
             value="${!name}"
             if [ -n "$value" ] && grep -aqF "$value" "$BIN"; then
               echo "::error::$name found as plaintext in $BIN"

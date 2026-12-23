@@ -12,8 +12,8 @@
 //!
 //! ## Hardening notes
 //!
-//! All four sensitive strings (the three AuthForge credentials plus
-//! the Stripe checkout URL) are wrapped in `cryptify::encrypt_string!`
+//! The strings `build.rs` bakes in (the AuthForge app ID and public key
+//! and the Stripe checkout URL) are wrapped in `cryptify::encrypt_string!`
 //! so they never appear contiguously in the binary's `.rdata` /
 //! `.rodata` sections. Decryption happens at the call site and the
 //! plaintext lives only on the stack for the duration of one operation.
@@ -34,6 +34,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use authforge::{AuthForgeClient, AuthForgeConfig, AuthForgeError};
 use serde::{Deserialize, Serialize};
@@ -154,11 +155,11 @@ pub fn overlay_license_gate(shared: &SharedState) -> bool {
 }
 
 /// Offline client: `activate_offline` + `login_from_file`. No heartbeat;
-/// nothing touches the network after activation.
+/// nothing touches the network after activation. No app secret: our app in
+/// AuthForge doesn't require one, so no build contains it.
 pub fn build_client() -> Arc<AuthForgeClient> {
     Arc::new(AuthForgeClient::new(AuthForgeConfig {
         app_id: authforge_app_id(),
-        app_secret: authforge_app_secret(),
         public_key: authforge_public_key(),
         hwid_override: Some(local_hwid().to_string()),
         // `login_from_file` reports a missing or bad file here as
@@ -187,6 +188,11 @@ pub const SUPPORT_EMAIL: &str = "hello@razkom.com";
 /// because the offline-activation codes arrive as
 /// `AuthForgeError::Other(code)`.
 pub fn error_to_message(err: &AuthForgeError) -> String {
+    // The text typed next to the kill switch in the AuthForge dashboard is
+    // written for users (plain text, at most 200 characters): show it as is.
+    if let Some(text) = err.kill_switch_message() {
+        return text.to_string();
+    }
     let code = err.code();
     let msg = match code {
         "invalid_key" => "License key not found. Check for typos.",
@@ -203,10 +209,11 @@ pub fn error_to_message(err: &AuthForgeError) -> String {
         | "offline_activation_requires_perpetual" => {
             "Activation isn't available for this license. Email hello@razkom.com for help."
         }
-        "no_credits" | "app_burn_cap_reached" | "rate_limited" | "system_error"
-        | "network_error" | "timeout" | "invalid_json_response" | "unexpected_response" => {
-            MSG_UNREACHABLE
-        }
+        "no_credits" | "app_burn_cap_reached" | "system_error" | "network_error" | "timeout"
+        | "invalid_json_response" | "unexpected_response" => MSG_UNREACHABLE,
+        // Two mistyped keys use up an address's tries for that minute, and
+        // then the right key is refused too: say to wait, not to try again.
+        "rate_limited" => "Too many attempts. Wait a minute and try again.",
         c if c.starts_with("http_error_") => MSG_UNREACHABLE,
         "offline_file_rejected" => "Activation failed. Email hello@razkom.com for help.",
         "file_write_failed" => {
@@ -216,10 +223,14 @@ pub fn error_to_message(err: &AuthForgeError) -> String {
         }
         "invalid_app" => "This copy of Tapt can't activate licenses. Reinstall it from razkom.com/tapt.",
         "blocked" => "This PC can't activate Tapt. Email hello@razkom.com for help.",
-        "app_disabled" => {
+        // Off for everyone: paused, the kill switch without a message, or the
+        // app set to require its secret, which no build contains.
+        "app_disabled" | "kill_switch" | "app_secret_required" => {
             "Activation isn't available right now. Email hello@razkom.com for help."
         }
-        "replay_detected" | "bad_request" | "signature_mismatch" => "Activation failed. Try again.",
+        "replay_detected" | "bad_request" | "malformed_request" | "signature_mismatch" => {
+            "Activation failed. Try again."
+        }
         _ => "Activation failed. Try again, or email hello@razkom.com if it keeps happening.",
     };
     msg.to_string()
@@ -247,6 +258,8 @@ pub enum LicenseError {
     RateLimited,
     ReplayDetected,
     AppDisabled,
+    /// Switched off for everyone in the AuthForge dashboard.
+    KillSwitch,
     BadRequest,
     SystemError,
     SignatureMismatch,
@@ -274,8 +287,9 @@ impl From<&AuthForgeError> for LicenseError {
             "blocked" => Self::Blocked,
             "rate_limited" => Self::RateLimited,
             "replay_detected" => Self::ReplayDetected,
-            "app_disabled" => Self::AppDisabled,
-            "bad_request" => Self::BadRequest,
+            "app_disabled" | "app_secret_required" => Self::AppDisabled,
+            "kill_switch" => Self::KillSwitch,
+            "bad_request" | "malformed_request" => Self::BadRequest,
             "system_error" => Self::SystemError,
             "signature_mismatch" => Self::SignatureMismatch,
             "network_error" | "timeout" | "invalid_json_response" | "unexpected_response" => {
@@ -322,7 +336,8 @@ fn log_activation_error(context: &str, err: &AuthForgeError) {
 }
 
 /// The key itself is dead: forget it so we stop retrying it every launch.
-/// Everything else (network, no free slot, ...) keeps it for a silent retry.
+/// Everything else (network, kill switch, no free slot, ...) keeps it for a
+/// silent retry.
 fn is_dead_key(err: &AuthForgeError) -> bool {
     matches!(err.code(), "invalid_key" | "revoked" | "expired")
 }
@@ -588,13 +603,32 @@ pub fn set_config(
 /// We pass this to the SDK via `hwid_override` and display its last 4
 /// chars (masked) in the License tab.
 fn compute_hwid() -> String {
-    match machine_guid() {
+    match retry_read(machine_guid) {
         Some(guid) => sha256_hex(&format!("tapt|{guid}")),
         None => {
             eprintln!("[hwid] could not read MachineGuid; using the legacy env-var HWID");
             legacy_env_hwid()
         }
     }
+}
+
+/// Tries at reading the MachineGuid before using the fallback HWID.
+const MACHINE_GUID_READS: u32 = 3;
+
+/// The first value `read` returns, in up to [`MACHINE_GUID_READS`] tries. One
+/// failed read must not be enough: under the fallback HWID the license file
+/// no longer verifies, so Tapt would activate this PC again as a new machine
+/// and use up one of the license's slots for good.
+fn retry_read<T>(mut read: impl FnMut() -> Option<T>) -> Option<T> {
+    for attempt in 0..MACHINE_GUID_READS {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if let Some(value) = read() {
+            return Some(value);
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -661,6 +695,12 @@ mod tests {
             .starts_with("Activation isn't available"));
         assert_eq!(message(AuthForgeError::NoCredits), MSG_UNREACHABLE);
         assert_eq!(message(AuthForgeError::NetworkError("timeout: x".into())), MSG_UNREACHABLE);
+        for err in [
+            AuthForgeError::RateLimited,
+            AuthForgeError::RateLimitedWithDetail("retry in 37 seconds".into()),
+        ] {
+            assert_eq!(message(err), "Too many attempts. Wait a minute and try again.");
+        }
         assert_eq!(
             message(AuthForgeError::Other("offline_file_rejected: wrong_app".into())),
             "Activation failed. Email hello@razkom.com for help."
@@ -691,8 +731,21 @@ mod tests {
         }
     }
 
+    /// The kill switch shows the text from the AuthForge dashboard, or the
+    /// "not available" message when there is none.
     #[test]
-    fn license_error_codes_from_other() {
+    fn kill_switch_shows_dashboard_message() {
+        let text = "Activation is paused until tomorrow.";
+        assert_eq!(message(AuthForgeError::KillSwitch(Some(text.into()))), text);
+        let paused = message(AuthForgeError::Other("app_disabled".into()));
+        assert_eq!(message(AuthForgeError::KillSwitch(None)), paused);
+        assert_eq!(message(AuthForgeError::KillSwitch(Some(String::new()))), paused);
+        // Reinstalling can't help here: no build contains the secret.
+        assert_eq!(message(AuthForgeError::AppSecretRequired), paused);
+    }
+
+    #[test]
+    fn license_error_codes_from_sdk_errors() {
         assert!(matches!(
             LicenseError::from(&AuthForgeError::Other("offline_activation_limit_reached".into())),
             LicenseError::OfflineActivationLimitReached
@@ -701,6 +754,58 @@ mod tests {
             LicenseError::from(&AuthForgeError::Other("http_error_502".into())),
             LicenseError::Network
         ));
+        assert!(matches!(
+            LicenseError::from(&AuthForgeError::KillSwitch(None)),
+            LicenseError::KillSwitch
+        ));
+        assert!(matches!(
+            LicenseError::from(&AuthForgeError::AppSecretRequired),
+            LicenseError::AppDisabled
+        ));
+        assert!(matches!(
+            LicenseError::from(&AuthForgeError::MalformedRequest),
+            LicenseError::BadRequest
+        ));
+    }
+
+    /// Only a dead key is forgotten. A temporary or app-wide refusal must not
+    /// wipe a buyer's saved key.
+    #[test]
+    fn saved_key_survives_other_refusals() {
+        for err in [
+            AuthForgeError::InvalidKey,
+            AuthForgeError::Revoked,
+            AuthForgeError::Expired,
+        ] {
+            assert!(is_dead_key(&err), "{err}");
+        }
+        for err in [
+            AuthForgeError::KillSwitch(None),
+            AuthForgeError::AppSecretRequired,
+            AuthForgeError::RateLimited,
+            AuthForgeError::HwidMismatch,
+            AuthForgeError::NetworkError("offline".into()),
+        ] {
+            assert!(!is_dead_key(&err), "{err}");
+        }
+    }
+
+    /// One failed registry read must not switch this PC to the fallback HWID.
+    #[test]
+    fn machine_guid_read_is_retried() {
+        let mut reads = 0;
+        let guid = retry_read(|| {
+            reads += 1;
+            (reads == 2).then_some("guid")
+        });
+        assert_eq!((guid, reads), (Some("guid"), 2));
+
+        let mut reads = 0;
+        let guid = retry_read(|| {
+            reads += 1;
+            None::<String>
+        });
+        assert_eq!((guid, reads), (None, MACHINE_GUID_READS));
     }
 
     #[cfg(windows)]

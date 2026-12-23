@@ -1,13 +1,13 @@
 [package]
 name = "tapt"
-version = "1.1.1"
+version = "1.1.2"
 description = "Tapt: a live keyboard overlay for streams, tutorials and demos"
 authors = ["RAZKOM <hello@razkom.com>"]
 license = "GPL-3.0-only"
 repository = "https://github.com/RAZKOM/Tapt"
 homepage = "https://razkom.com/tapt/"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 
 [lib]
 name = "tapt_lib"
@@ -26,7 +26,7 @@ tauri-plugin-store = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-shell = "2"
 
-authforge = "1.5.0"
+authforge = "3.3.0"
 # Unauthenticated update check (already in the tree via `authforge`).
 ureq = { version = "2", features = ["json"] }
 
